@@ -38,8 +38,11 @@ class Form(ModalScreen[tuple[str, str] | None]):
         super().__init__(); self.mode, self.initial = mode, initial
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box"):
-            yield Static("Select Git repository" if self.mode == "repo" else "Create worktree", classes="modal-title")
-            yield Static("Repository directory" if self.mode == "repo" else "New worktree directory", classes="modal-message")
+            titles = {"repo": "Select Git repository", "new": "Create worktree", "export": "Export snapshot"}
+            labels = {"repo": "Repository directory", "new": "New worktree directory",
+                      "export": "New JSON file path (existing files are never overwritten)"}
+            yield Static(titles[self.mode], classes="modal-title")
+            yield Static(labels[self.mode], classes="modal-message")
             yield Input(value=self.initial, placeholder="Absolute or relative path", id="path")
             if self.mode == "new":
                 yield Static("New branch name (leave blank for detached HEAD)", classes="modal-message")
@@ -79,6 +82,7 @@ class TermScope(App):
         Binding("s", "start", "Start"), Binding("d", "stop", "Stop / remove"),
         Binding("r", "restart", "Restart"), Binding("l", "logs", "Logs / info"),
         Binding("n", "new", "New tree"), Binding("g", "repo", "Repo"),
+        Binding("o", "sort", "Sort"), Binding("e", "export", "Export"),
         Binding("f5", "refresh", "Refresh"), Binding("escape", "clear_filter", "Clear filter", show=False),
         Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
@@ -91,6 +95,7 @@ class TermScope(App):
         self.errors = {}; self.filter_text = ""; self.selected = None
         self._refreshing = False; self._last_git = 0.0; self._busy = False
         self._keys = {}; self._last_display = None
+        self.sort_index = {"containers": 0, "processes": 0, "worktrees": 0}
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="masthead"):
@@ -117,13 +122,17 @@ class TermScope(App):
     async def refresh_data(self, force_git: bool = False):
         if self._refreshing: return
         self._refreshing = True
+        repo_at_start = self.repo
         try:
             jobs = {"processes": asyncio.to_thread(b.process_snapshot)}
             if self.docker: jobs["containers"] = b.containers()
             if force_git or time.monotonic() - self._last_git > max(10, self.interval):
-                jobs["worktrees"] = b.worktrees(self.repo); self._last_git = time.monotonic()
+                jobs["worktrees"] = b.worktrees(repo_at_start); self._last_git = time.monotonic()
             results = await asyncio.gather(*jobs.values(), return_exceptions=True)
             for kind, result in zip(jobs, results):
+                if kind == "worktrees" and repo_at_start != self.repo:
+                    self._last_git = 0
+                    continue
                 if isinstance(result, BaseException):
                     self.errors[kind] = safe(result); self.rows[kind] = []
                 else:
@@ -135,7 +144,9 @@ class TermScope(App):
             self.draw_table()
         except Exception as exc:
             self.query_one("#status", Static).update("Refresh failed: " + safe(exc))
-        finally: self._refreshing = False
+        finally:
+            self._refreshing = False
+            if repo_at_start != self.repo: self.schedule_refresh()
 
     def configure_table(self):
         t = self.query_one("#table", DataTable); t.clear(columns=True)
@@ -153,10 +164,37 @@ class TermScope(App):
         if self.active == "processes": return (r.pid, r.name, f"{r.cpu:.1f}", size(r.memory), r.user, r.status)
         return (r.branch, r.path, r.head[:10], "unknown" if r.dirty is None else "modified" if r.dirty else "clean")
 
+    def sort_modes(self):
+        return {
+            "containers": [("Name", lambda r: r.name.casefold()), ("State", lambda r: (r.state, r.name.casefold())), ("Image", lambda r: r.image.casefold())],
+            "processes": [("CPU", lambda r: (-r.cpu, r.pid)), ("Memory", lambda r: (-r.memory, r.pid)), ("Name", lambda r: (r.name.casefold(), r.pid)), ("PID", lambda r: r.pid)],
+            "worktrees": [("Branch", lambda r: r.branch.casefold()), ("Path", lambda r: r.path.casefold()), ("Changes", lambda r: (r.dirty is None, not bool(r.dirty), r.path))],
+        }[self.active]
+
+    def visible_rows(self):
+        rows = [r for r in self.rows[self.active] if self.filter_text.casefold() in " ".join(map(str, self.cells(r))).casefold()]
+        return sorted(rows, key=self.sort_modes()[self.sort_index[self.active]][1])
+
+    def action_sort(self):
+        self.sort_index[self.active] = (self.sort_index[self.active] + 1) % len(self.sort_modes())
+        self.draw_table()
+        self.notify("Sorted by " + self.sort_modes()[self.sort_index[self.active]][0])
+
+    def action_export(self):
+        rows, view = self.visible_rows(), self.active
+        if not rows: self.notify("No rows to export", severity="warning"); return
+        def chosen(result):
+            if result:
+                path = result[0]
+                async def save():
+                    await asyncio.to_thread(b.export_snapshot, path, view, rows)
+                self.confirm("Export snapshot?", f"Write {len(rows)} {view} rows to {safe(path)}? This may include usernames or local paths.", save)
+        self.push_screen(Form("export", f"termscope-{view}.json"), chosen)
+
     def draw_table(self):
         t = self.query_one("#table", DataTable)
-        visible = [r for r in self.rows[self.active] if self.filter_text.casefold() in " ".join(map(str, self.cells(r))).casefold()]
-        signature = (self.active, tuple(visible), self.filter_text, self.errors.get(self.active), self.repo)
+        visible = self.visible_rows()
+        signature = (self.active, tuple(visible), self.filter_text, self.errors.get(self.active), self.repo, self.sort_index[self.active])
         if signature == self._last_display: return
         previous = self.selected; t.clear(); self._keys = {}
         for r in visible:
@@ -170,7 +208,8 @@ class TermScope(App):
         else: self.selected = None
         self.update_details()
         error = self.errors.get(self.active)
-        self.query_one("#status", Static).update(safe(error) if error else f"{len(keys)} {self.active}  ·  " + ("Repo: " + self.repo if self.active == "worktrees" else "Live local view"))
+        order = self.sort_modes()[self.sort_index[self.active]][0]
+        self.query_one("#status", Static).update(safe(error) if error else f"{len(keys)} {self.active}  ·  {order}  ·  " + ("Repo: " + self.repo if self.active == "worktrees" else "Live local view"))
 
     def update_details(self):
         r = self._keys.get(self.selected)
@@ -182,7 +221,9 @@ class TermScope(App):
 
     def on_tabs_tab_activated(self, event: Tabs.TabActivated):
         if event.tab.id in self.rows and event.tab.id != self.active:
-            self.active = event.tab.id; self.filter_text = ""; self.configure_table()
+            self.active = event.tab.id; self.filter_text = ""
+            field = self.query_one("#filter", Input); field.value = ""; field.display = False
+            self.configure_table()
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
         key = event.row_key.value
@@ -216,6 +257,7 @@ class TermScope(App):
             "Arrows      Select a row\n/           Filter; Enter keeps the filter, Esc clears it\n"
             "S / D / R   Start / stop / restart container\nD           Terminate owned process or remove clean worktree\n"
             "L / Enter   Logs or details\nN           Create worktree\nG           Select repository\n"
+            "O           Cycle sort order\nE           Export visible rows to a new JSON file\n"
             "F5          Refresh\nQ           Quit\n?           Show this guide"))
 
     def selected_row(self):

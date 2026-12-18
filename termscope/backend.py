@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+import json
+from dataclasses import asdict
 from dataclasses import dataclass
 from pathlib import Path
 import psutil
@@ -75,12 +77,24 @@ def parse_worktrees(raw: str) -> list[Worktree]:
     return result
 
 async def containers() -> list[Container]:
-    import json
     raw = await command("docker", "ps", "-a", "--no-trunc", "--format", "{{json .}}", timeout=5)
     try:
         return [Container(d["ID"], d.get("Names", ""), d.get("Image", ""), d.get("State", ""),
                           d.get("Status", ""), d.get("Ports", "")) for d in map(json.loads, raw.splitlines()) if d]
     except (ValueError, KeyError) as exc: raise MonitorError("Unexpected Docker output") from exc
+
+def export_snapshot(path: str, view: str, rows: list) -> None:
+    """Write a local JSON snapshot without overwriting an existing file."""
+    from datetime import datetime, timezone
+    destination = Path(path).expanduser().absolute()
+    payload = {"view": view, "captured_at": datetime.now(timezone.utc).isoformat(),
+               "rows": [asdict(row) for row in rows]}
+    try:
+        with destination.open("x", encoding="utf-8") as stream:
+            json.dump(payload, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+    except OSError as exc:
+        raise MonitorError(f"Could not write snapshot: {exc}") from exc
 
 def process_snapshot() -> tuple[list[Process], float, float, int]:
     rows = []
