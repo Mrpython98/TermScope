@@ -6,6 +6,9 @@ Keyboard-driven Python dashboard for local Docker containers, processes and Git 
 
 Requires Python 3.11+, Git for worktrees, and the Docker CLI/daemon for containers.
 
+On Windows, double-click **Start TermScope.bat**. The first launch creates a
+virtual environment and installs dependencies, which requires internet access.
+
 ```sh
 python -m venv .venv
 # Windows PowerShell: .venv\Scripts\Activate.ps1
@@ -29,6 +32,8 @@ You can also run `python -m termscope`. Use `--no-docker` to skip Docker or `--i
 | `g` | Select a Git repository |
 | `l` or Enter | Container logs or row details |
 | `F5` | Refresh |
+| `o` | Cycle the sort order for the current view |
+| `e` | Export the filtered view to a new local JSON file |
 | `q` | Quit |
 | `?` | Open the keyboard guide |
 
@@ -41,3 +46,5 @@ python -m unittest discover -s tests -v
 ```
 
 The tests use temporary repositories and a Textual headless pilot. Docker is optional.
+
+Exports may include local usernames and paths. Existing files are never overwritten.

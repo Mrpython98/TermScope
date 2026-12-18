@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "termscope-monitor"
-version = "1.0.0"
+version = "1.1.0"
 description = "Keyboard-driven local container, process and Git worktree monitor"
 requires-python = ">=3.11"
 dependencies = ["textual>=7.5,<8", "psutil>=5.9,<8"]
