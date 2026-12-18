@@ -11,6 +11,19 @@ def git(path, *args):
     return subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, text=True)
 
 class BackendTests(unittest.IsolatedAsyncioTestCase):
+    def test_export_never_overwrites(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snapshot.json"
+            row = b.Process(42, "example", 2.0, 1024, "local", "running", 1.0)
+            b.export_snapshot(str(path), "processes", [row])
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["view"], "processes")
+            self.assertEqual(data["rows"][0]["pid"], 42)
+            with self.assertRaises(b.MonitorError):
+                b.export_snapshot(str(path), "processes", [])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), data)
+
     def test_parse(self):
         rows = b.parse_worktrees("worktree /tmp/a b\0HEAD abc\0branch refs/heads/main\0\0worktree /tmp/c\0HEAD def\0detached\0locked reason\0\0")
         self.assertEqual(rows[0].branch, "main")

@@ -12,6 +12,8 @@ class UITests(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(120,40)) as pilot:
                 await pilot.pause(1)
                 self.assertEqual(app.active,"processes")
+                await pilot.press("o"); await pilot.pause()
+                self.assertEqual(app.sort_index["processes"], 1)
                 await pilot.press("3"); await pilot.pause()
                 self.assertEqual(app.active,"worktrees")
                 await pilot.press("g"); await pilot.pause()
